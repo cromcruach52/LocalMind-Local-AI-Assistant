@@ -1,11 +1,11 @@
-# 🤖 Local AI Assistant
+# 🤖 LocalMind - Local AI Assistant
 
-A ChatGPT-like interface running completely local on your GTX 1080 using Ollama and React/Next.js.
+A ChatGPT-like interface running completely local using Ollama and React/Next.js.
 
 ## 🎯 Features
 
 - Full-stack React app with file upload and "chat with files" functionality
-- **Completely Local**: No API costs, tested on GTX 1080 PC 
+- **Completely Local**: No API costs, tested on GTX 1080 PC
 - **Multiple Models**: Switch between Mistral, Code Llama, DeepSeek, etc.
 - **File Upload**: Chat with PDFs, documents, and code files
 - **Vector Search**: Semantic search through uploaded documents
@@ -14,15 +14,18 @@ A ChatGPT-like interface running completely local on your GTX 1080 using Ollama 
 ## 🚀 Quick Start
 
 ### 1. Install Ollama
-\`\`\`bash
+
+```bash
 # Visit https://ollama.ai and install for your OS
 ollama --version  # Verify installation
-\`\`\`
+```
 
 ### 2. Install Required Models
-\`\`\`bash
+
+```bash
 # Start Ollama service
 ollama serve
+```
 
 Current tested models:
 
@@ -36,10 +39,10 @@ ollama pull llama2:7b
 # Embeddings for search
 ollama pull nomic-embed-text
 ```
-\`\`\`
 
 ### 3. Setup React Project
-\`\`\`bash
+
+```bash
 # Install Node.js dependencies
 npm install
 
@@ -48,11 +51,11 @@ npm run setup
 
 # Start development server
 npm run dev
-\`\`\`
+```
 
 ### 4. Access the App
-Open http://localhost:3000 in your browser
 
+Open http://localhost:3000 in your browser
 
 ## 🏗️ Tech Stack
 
@@ -65,21 +68,22 @@ Open http://localhost:3000 in your browser
 
 ## 🗃️ Data Storage
 
-\`\`\`
+```
 ./data/
 ├── documents/     # Original uploaded files
 ├── embeddings/    # Vector embeddings
 └── chunks/        # Text chunks for search
-\`\`\`
+```
 
 ## 🛠️ Development Scripts
 
-\`\`\`bash
+```bash
 npm run dev          # Start development server
 npm run build        # Build for production
 npm run setup        # Verify system setup
 npm run check-ollama # Check Ollama connection
-\`\`\`
+```
 
+## 📝 Project Name
 
-"# LocalMind---Local-AI-Assistant" 
+LocalMind - Local AI Assistant
