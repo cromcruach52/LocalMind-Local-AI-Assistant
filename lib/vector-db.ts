@@ -1,109 +1,188 @@
+import { MongoClient, Db, Collection } from 'mongodb'
 import type { DocumentChunk } from "./embeddings"
-import { promises as fs } from "fs"
-import path from "path"
 
 export interface SearchResult {
   chunk: DocumentChunk
   similarity: number
 }
 
-export class VectorDatabase {
-  private chunks: Map<string, DocumentChunk> = new Map()
-  private fileChunks: Map<string, string[]> = new Map() // filename -> chunk IDs
-  private isServer: boolean
-  private dbPath: string
+export interface MongoDocumentChunk extends Omit<DocumentChunk, 'id'> {
+  _id?: string
+  embedding: number[]
+  conversationId: string // Add conversation isolation
+}
 
-  constructor() {
-    this.isServer = typeof window === "undefined"
-    this.dbPath = path.join(process.cwd(), "data", "vectordb.json")
-    this.loadFromStorage()
+export class MongoVectorDatabase {
+  private client: MongoClient | null = null
+  private db: Db | null = null
+  private collection: Collection<MongoDocumentChunk> | null = null
+  private connectionString: string
+  private dbName: string
+  private conversationId: string
+
+  constructor(conversationId: string, connectionString = 'mongodb://localhost:27017', dbName = 'vectordb') {
+    this.conversationId = conversationId
+    this.connectionString = connectionString
+    this.dbName = dbName
   }
 
-  private async saveToStorage() {
+  async connect(): Promise<void> {
+    if (this.client && this.db && this.collection) {
+      return // Already connected
+    }
+
     try {
-      const data = {
-        chunks: Array.from(this.chunks.entries()),
-        fileChunks: Array.from(this.fileChunks.entries()),
-      }
+      this.client = new MongoClient(this.connectionString)
+      await this.client.connect()
+      this.db = this.client.db(this.dbName)
+      this.collection = this.db.collection<MongoDocumentChunk>('chunks')
 
-      if (this.isServer) {
-        const dataDir = path.dirname(this.dbPath)
-        await fs.mkdir(dataDir, { recursive: true })
-        await fs.writeFile(this.dbPath, JSON.stringify(data, null, 2))
-      } else {
-        localStorage.setItem("vectordb", JSON.stringify(data))
-      }
+      // Create indexes for better performance
+      await this.createIndexes()
+      
+      console.log('Connected to MongoDB')
     } catch (error) {
-      console.error("Error saving vector database:", error)
+      console.error('Failed to connect to MongoDB:', error)
+      throw error
     }
   }
 
-  private async loadFromStorage() {
+  private async createIndexes(): Promise<void> {
+    if (!this.collection) throw new Error('Collection not initialized')
+
     try {
-      let stored: string | null = null
+      // Index on conversationId for isolation
+      await this.collection.createIndex({ conversationId: 1 })
+      
+      // Index on filename within conversation
+      await this.collection.createIndex({ 
+        conversationId: 1,
+        'metadata.filename': 1 
+      })
+      
+      // Index on timestamp within conversation
+      await this.collection.createIndex({ 
+        conversationId: 1,
+        'metadata.timestamp': -1 
+      })
+      
+      // Compound index for file-specific searches within conversation
+      await this.collection.createIndex({ 
+        conversationId: 1,
+        'metadata.filename': 1, 
+        'metadata.chunkIndex': 1 
+      })
 
-      if (this.isServer) {
-        try {
-          stored = await fs.readFile(this.dbPath, "utf-8")
-        } catch (error) {
-          // File doesn't exist yet, that's okay
-          return
-        }
-      } else {
-        stored = localStorage.getItem("vectordb")
-      }
-
-      if (stored) {
-        const data = JSON.parse(stored)
-        this.chunks = new Map(data.chunks || [])
-        this.fileChunks = new Map(data.fileChunks || [])
-      }
+      console.log('Indexes created successfully')
     } catch (error) {
-      console.error("Error loading vector database:", error)
+      console.error('Error creating indexes:', error)
     }
   }
 
-  async addChunks(chunks: DocumentChunk[]) {
-    for (const chunk of chunks) {
-      this.chunks.set(chunk.id, chunk)
-
-      // Track chunks by filename
-      const filename = chunk.metadata.filename
-      if (!this.fileChunks.has(filename)) {
-        this.fileChunks.set(filename, [])
-      }
-      this.fileChunks.get(filename)!.push(chunk.id)
+  async disconnect(): Promise<void> {
+    if (this.client) {
+      await this.client.close()
+      this.client = null
+      this.db = null
+      this.collection = null
     }
-
-    await this.saveToStorage()
   }
 
-  async removeFile(filename: string) {
-    const chunkIds = this.fileChunks.get(filename) || []
+  async addChunks(chunks: DocumentChunk[]): Promise<void> {
+    if (!this.collection) throw new Error('Database not connected')
 
-    for (const chunkId of chunkIds) {
-      this.chunks.delete(chunkId)
+    const mongoChunks: MongoDocumentChunk[] = chunks.map(chunk => ({
+      content: chunk.content,
+      metadata: chunk.metadata,
+      embedding: chunk.embedding || [],
+      conversationId: this.conversationId
+    }))
+
+    try {
+      await this.collection.insertMany(mongoChunks)
+    } catch (error) {
+      console.error('Error adding chunks:', error)
+      throw error
     }
-
-    this.fileChunks.delete(filename)
-    await this.saveToStorage()
   }
 
-  getFileChunks(filename: string): DocumentChunk[] {
-    const chunkIds = this.fileChunks.get(filename) || []
-    return chunkIds.map((id) => this.chunks.get(id)).filter((chunk): chunk is DocumentChunk => chunk !== undefined)
+  async removeFile(filename: string): Promise<void> {
+    if (!this.collection) throw new Error('Database not connected')
+
+    try {
+      await this.collection.deleteMany({ 
+        conversationId: this.conversationId,
+        'metadata.filename': filename 
+      })
+    } catch (error) {
+      console.error('Error removing file:', error)
+      throw error
+    }
   }
 
-  getAllFiles(): string[] {
-    return Array.from(this.fileChunks.keys())
+  async getFileChunks(filename: string): Promise<DocumentChunk[]> {
+    if (!this.collection) throw new Error('Database not connected')
+
+    try {
+      const chunks = await this.collection
+        .find({ 
+          conversationId: this.conversationId,
+          'metadata.filename': filename 
+        })
+        .sort({ 'metadata.chunkIndex': 1 })
+        .toArray()
+
+      return chunks.map(chunk => ({
+        id: chunk._id!.toString(),
+        content: chunk.content,
+        metadata: chunk.metadata,
+        embedding: chunk.embedding
+      }))
+    } catch (error) {
+      console.error('Error getting file chunks:', error)
+      return []
+    }
   }
 
-  getChunkCount(): number {
-    return this.chunks.size
+  async getAllFiles(): Promise<string[]> {
+    if (!this.collection) throw new Error('Database not connected')
+
+    try {
+      const filenames = await this.collection.distinct('metadata.filename', {
+        conversationId: this.conversationId
+      })
+      return filenames
+    } catch (error) {
+      console.error('Error getting all files:', error)
+      return []
+    }
   }
 
-  getFileCount(): number {
-    return this.fileChunks.size
+  async getChunkCount(): Promise<number> {
+    if (!this.collection) throw new Error('Database not connected')
+
+    try {
+      return await this.collection.countDocuments({
+        conversationId: this.conversationId
+      })
+    } catch (error) {
+      console.error('Error getting chunk count:', error)
+      return 0
+    }
+  }
+
+  async getFileCount(): Promise<number> {
+    if (!this.collection) throw new Error('Database not connected')
+
+    try {
+      const filenames = await this.collection.distinct('metadata.filename', {
+        conversationId: this.conversationId
+      })
+      return filenames.length
+    } catch (error) {
+      console.error('Error getting file count:', error)
+      return 0
+    }
   }
 
   cosineSimilarity(a: number[], b: number[]): number {
@@ -124,82 +203,190 @@ export class VectorDatabase {
     return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB))
   }
 
-  search(queryEmbedding: number[], limit = 5, minSimilarity = 0.1): SearchResult[] {
-    const results: SearchResult[] = []
+  // MongoDB Atlas Vector Search (preferred for large datasets)
+  async vectorSearch(queryEmbedding: number[], limit = 5): Promise<SearchResult[]> {
+    if (!this.collection) throw new Error('Database not connected')
 
-    for (const chunk of this.chunks.values()) {
-      if (!chunk.embedding || chunk.embedding.length === 0) continue
+    try {
+      const pipeline = [
+        {
+          $vectorSearch: {
+            index: 'vector_index',
+            path: 'embedding',
+            queryVector: queryEmbedding,
+            numCandidates: limit * 10,
+            limit: limit
+          }
+        },
+        {
+          $project: {
+            content: 1,
+            metadata: 1,
+            embedding: 1,
+            score: { $meta: 'vectorSearchScore' }
+          }
+        }
+      ]
 
-      const similarity = this.cosineSimilarity(queryEmbedding, chunk.embedding)
+      const results = await this.collection.aggregate(pipeline).toArray()
+      
+      return results.map(result => ({
+        chunk: {
+          id: result._id!.toString(),
+          content: result.content,
+          metadata: result.metadata,
+          embedding: result.embedding
+        },
+        similarity: result.score || 0
+      }))
+    } catch (error) {
+      console.log('Vector search failed, falling back to manual similarity calculation')
+      return this.search(queryEmbedding, limit)
+    }
+  }
 
-      if (similarity >= minSimilarity) {
-        results.push({ chunk, similarity })
+  // Fallback manual similarity search
+  async search(queryEmbedding: number[], limit = 5, minSimilarity = 0.1): Promise<SearchResult[]> {
+    if (!this.collection) throw new Error('Database not connected')
+
+    try {
+      const chunks = await this.collection
+        .find({ 
+          conversationId: this.conversationId,
+          embedding: { $exists: true, $ne: [] }
+        })
+        .toArray()
+
+      const results: SearchResult[] = []
+
+      for (const chunk of chunks) {
+        const similarity = this.cosineSimilarity(queryEmbedding, chunk.embedding)
+        
+        if (similarity >= minSimilarity) {
+          results.push({
+            chunk: {
+              id: chunk._id!.toString(),
+              content: chunk.content,
+              metadata: chunk.metadata,
+              embedding: chunk.embedding
+            },
+            similarity
+          })
+        }
       }
-    }
 
-    // Sort by similarity (highest first) and limit results
-    return results.sort((a, b) => b.similarity - a.similarity).slice(0, limit)
+      return results.sort((a, b) => b.similarity - a.similarity).slice(0, limit)
+    } catch (error) {
+      console.error('Error in search:', error)
+      return []
+    }
   }
 
-  searchByFiles(queryEmbedding: number[], filenames: string[], limit = 5, minSimilarity = 0.1): SearchResult[] {
-    const results: SearchResult[] = []
-    const targetChunkIds = new Set<string>()
+  async searchByFiles(queryEmbedding: number[], filenames: string[], limit = 5, minSimilarity = 0.1): Promise<SearchResult[]> {
+    if (!this.collection) throw new Error('Database not connected')
 
-    // Get all chunk IDs for the specified files
-    for (const filename of filenames) {
-      const chunkIds = this.fileChunks.get(filename) || []
-      chunkIds.forEach((id) => targetChunkIds.add(id))
-    }
+    try {
+      const chunks = await this.collection
+        .find({ 
+          conversationId: this.conversationId,
+          'metadata.filename': { $in: filenames },
+          embedding: { $exists: true, $ne: [] }
+        })
+        .toArray()
 
-    // Search only in the specified chunks
-    for (const chunkId of targetChunkIds) {
-      const chunk = this.chunks.get(chunkId)
-      if (!chunk || !chunk.embedding || chunk.embedding.length === 0) continue
+      const results: SearchResult[] = []
 
-      const similarity = this.cosineSimilarity(queryEmbedding, chunk.embedding)
-
-      if (similarity >= minSimilarity) {
-        results.push({ chunk, similarity })
+      for (const chunk of chunks) {
+        const similarity = this.cosineSimilarity(queryEmbedding, chunk.embedding)
+        
+        if (similarity >= minSimilarity) {
+          results.push({
+            chunk: {
+              id: chunk._id!.toString(),
+              content: chunk.content,
+              metadata: chunk.metadata,
+              embedding: chunk.embedding
+            },
+            similarity
+          })
+        }
       }
-    }
 
-    return results.sort((a, b) => b.similarity - a.similarity).slice(0, limit)
+      return results.sort((a, b) => b.similarity - a.similarity).slice(0, limit)
+    } catch (error) {
+      console.error('Error in searchByFiles:', error)
+      return []
+    }
   }
 
-  async clear() {
-    this.chunks.clear()
-    this.fileChunks.clear()
-    await this.saveToStorage()
+  async clear(): Promise<void> {
+    if (!this.collection) throw new Error('Database not connected')
+
+    try {
+      await this.collection.deleteMany({})
+    } catch (error) {
+      console.error('Error clearing database:', error)
+      throw error
+    }
   }
 
-  getStats() {
-    const fileStats = new Map<string, { chunks: number; totalSize: number }>()
+  async getStats() {
+    if (!this.collection) throw new Error('Database not connected')
 
-    for (const [filename, chunkIds] of this.fileChunks) {
-      const chunks = chunkIds.map((id) => this.chunks.get(id)).filter(Boolean) as DocumentChunk[]
-      const totalSize = chunks.reduce((sum, chunk) => sum + chunk.content.length, 0)
+    try {
+      const pipeline = [
+        {
+          $group: {
+            _id: '$metadata.filename',
+            chunks: { $sum: 1 },
+            totalSize: { $sum: { $strLenCP: '$content' } }
+          }
+        }
+      ]
 
-      fileStats.set(filename, {
-        chunks: chunks.length,
-        totalSize,
-      })
-    }
+      const fileStats = await this.collection.aggregate(pipeline).toArray()
+      const totalFiles = fileStats.length
+      const totalChunks = await this.collection.countDocuments()
 
-    return {
-      totalFiles: this.fileChunks.size,
-      totalChunks: this.chunks.size,
-      fileStats: Object.fromEntries(fileStats),
+      const fileStatsObject = fileStats.reduce((acc, stat) => {
+        acc[stat._id] = {
+          chunks: stat.chunks,
+          totalSize: stat.totalSize
+        }
+        return acc
+      }, {} as Record<string, { chunks: number; totalSize: number }>)
+
+      return {
+        totalFiles,
+        totalChunks,
+        fileStats: fileStatsObject
+      }
+    } catch (error) {
+      console.error('Error getting stats:', error)
+      return {
+        totalFiles: 0,
+        totalChunks: 0,
+        fileStats: {}
+      }
     }
   }
 }
 
-let vectorDBInstance: VectorDatabase | null = null
+// Singleton instance cache
+let mongoVectorDBInstances: Record<string, MongoVectorDatabase> = {}
 
-export const getVectorDB = (): VectorDatabase => {
-  if (!vectorDBInstance) {
-    vectorDBInstance = new VectorDatabase()
+export const getMongoVectorDB = (conversationId: string): MongoVectorDatabase => {
+  if (!mongoVectorDBInstances[conversationId]) {
+    const connectionString = process.env.MONGODB_URI || "mongodb://localhost:27017"
+    const dbName = process.env.MONGODB_DB || "vectordb"
+
+    // ✅ correct order: (conversationId, connectionString, dbName)
+    mongoVectorDBInstances[conversationId] = new MongoVectorDatabase(
+      conversationId,
+      connectionString,
+      dbName
+    )
   }
-  return vectorDBInstance
+  return mongoVectorDBInstances[conversationId]
 }
 
-export const vectorDB = getVectorDB()

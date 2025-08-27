@@ -47,9 +47,9 @@ export function ChatInterface() {
   const [processingFiles, setProcessingFiles] = useState(false)
   const [selectedModel, setSelectedModel] = useState(() => {
     if (typeof window !== "undefined") {
-      return localStorage.getItem("ai-chat-selected-model") || "mistral:7b"
+      return localStorage.getItem("ai-chat-selected-model") || "mistral:latest"
     }
-    return "mistral:7b"
+    return "mistral:latest"
   })
   const [showFileUpload, setShowFileUpload] = useState(false)
   const [uploadedFiles, setUploadedFiles] = useState<File[]>([])
@@ -231,8 +231,14 @@ export function ChatInterface() {
           const searchResponse = await fetch("/api/documents/search", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ query: input, limit: 3, minSimilarity: 0.2 }),
+            body: JSON.stringify({ 
+              query: input, 
+              limit: 3, 
+              minSimilarity: 0.2, 
+              conversationId: currentConversationId 
+            }),
           })
+
           if (searchResponse.ok) {
             const searchData = await searchResponse.json()
             if (searchData.results && searchData.results.length > 0) {
@@ -250,36 +256,70 @@ export function ChatInterface() {
         }
       }
 
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: input,
-          model: selectedModel,
-          files: currentFiles.map((f) => ({ name: f.name, size: f.size, type: f.type })),
-          history: messages,
-          documentContext: documentContext?.sources || null,
-        }),
-      })
+const response = await fetch("/api/chat/stream", {
+method: "POST",
+headers: { "Content-Type": "application/json" },
+body: JSON.stringify({
+    message: input,
+    model: selectedModel,
+    files: currentFiles.map((f) => ({ name: f.name, size: f.size, type: f.type })),
+    history: messages,
+    documentContext: documentContext?.sources || null,
+    conversationId: currentConversationId,
+  }),
+})
 
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`)
+if (!response.ok || !response.body) {
+  throw new Error(`HTTP error! status: ${response.status}`)
+}
+
+const reader = response.body.getReader()
+const decoder = new TextDecoder()
+let partial = ""
+
+  // Create a placeholder assistant message so we can “stream” content into it
+  const assistantMessage: Message = {
+    id: (Date.now() + 1).toString(),
+    role: "assistant",
+    content: "",
+    timestamp: new Date(),
+    context: documentContext ?? undefined,
+    modelUsed: selectedModel,
+  }
+  updateMessages([...updatedMessages, assistantMessage])
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    partial += decoder.decode(value, { stream: true })
+
+    // SSE events are separated by double newlines
+    const events = partial.split("\n\n")
+    partial = events.pop() || ""
+
+    for (const event of events) {
+      if (!event.startsWith("data: ")) continue
+      const json = JSON.parse(event.slice(6))
+
+      if (json.content) {
+        assistantMessage.content += json.content
+        // update last message in state
+        setMessages(prev => {
+          const updated = [...prev]
+          updated[updated.length - 1] = { ...assistantMessage }
+          return updated
+        })
       }
 
-      const data = await response.json()
-      const assistantMessage: Message = {
-        id: (Date.now() + 1).toString(),
-        role: "assistant",
-        content: data.response || "Sorry, I encountered an error processing your request.",
-        timestamp: new Date(),
-        context: documentContext ?? undefined,
-        modelUsed: selectedModel,
+      if (json.done) {
+        break
       }
-      
-      updateMessages([...updatedMessages, assistantMessage])
-      
-      // Clear files only after successful processing
-      setUploadedFiles([])
+    }
+  }
+
+  // ✅ clear files after successful streaming
+  setUploadedFiles([])
+
       
     } catch (error) {
       console.error("Error sending message:", error)
@@ -314,68 +354,95 @@ export function ChatInterface() {
   }
 
   const handleSaveEdit = async (messageId: string) => {
-    const updatedMessages = messages.map((msg) =>
-      msg.id === messageId ? { ...msg, content: editingContent } : msg
-    )
+  const updatedMessages = messages.map((msg) =>
+    msg.id === messageId ? { ...msg, content: editingContent } : msg
+  )
 
-    setEditingMessageId(null)
-    setEditingContent("")
+  setEditingMessageId(null)
+  setEditingContent("")
 
-    const msgIndex = updatedMessages.findIndex((m) => m.id === messageId)
-    let prunedMessages = [...updatedMessages]
-    if (
-      msgIndex !== -1 &&
-      msgIndex + 1 < updatedMessages.length &&
-      updatedMessages[msgIndex + 1].role === "assistant"
-    ) {
-      prunedMessages.splice(msgIndex + 1, 1)
-    }
+  const msgIndex = updatedMessages.findIndex((m) => m.id === messageId)
+  let prunedMessages = [...updatedMessages]
+  if (
+    msgIndex !== -1 &&
+    msgIndex + 1 < updatedMessages.length &&
+    updatedMessages[msgIndex + 1].role === "assistant"
+  ) {
+    prunedMessages.splice(msgIndex + 1, 1)
+  }
 
-    updateMessages(prunedMessages)
+  updateMessages(prunedMessages)
 
-    const editedMessage = prunedMessages.find((msg) => msg.id === messageId)
-    if (editedMessage?.role === "user") {
-      setIsLoading(true)
+  const editedMessage = prunedMessages.find((msg) => msg.id === messageId)
+  if (editedMessage?.role === "user") {
+    setIsLoading(true)
 
-      const lastAssistantBefore =
-        prunedMessages
-          .slice(0, msgIndex)
-          .reverse()
-          .find((m) => m.role === "assistant" && m.modelUsed)
+    const lastAssistantBefore =
+      prunedMessages
+        .slice(0, msgIndex)
+        .reverse()
+        .find((m) => m.role === "assistant" && m.modelUsed)
 
-      const modelForEdit =
-        lastAssistantBefore?.modelUsed ||
-        (typeof window !== "undefined" ? localStorage.getItem("ai-chat-selected-model") : null) ||
-        selectedModel
+    const modelForEdit =
+      lastAssistantBefore?.modelUsed ||
+      (typeof window !== "undefined" ? localStorage.getItem("ai-chat-selected-model") : null) ||
+      selectedModel
 
-      try {
-        const response = await fetch("/api/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: editedMessage.content,
-            model: modelForEdit,
-            history: prunedMessages.slice(0, msgIndex + 1),
-          }),
-        })
+    try {
+      const response = await fetch("/api/chat/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: editedMessage.content,
+          model: modelForEdit,
+          history: prunedMessages.slice(0, msgIndex + 1),
+        }),
+      })
 
-        const data = await response.json()
-        const assistantMessage: Message = {
-          id: (Date.now() + 1).toString(),
-          role: "assistant",
-          content: data.response || "Sorry, I encountered an error processing your request.",
-          timestamp: new Date(),
-          modelUsed: modelForEdit,
-        }
+      if (!response.ok || !response.body) throw new Error("Streaming error")
 
-        updateMessages([...prunedMessages, assistantMessage])
-      } catch (err) {
-        console.error("Error reprocessing edit:", err)
-      } finally {
-        setIsLoading(false)
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let partial = ""
+
+      const assistantMessage: Message = {
+        id: (Date.now() + 1).toString(),
+        role: "assistant",
+        content: "",
+        timestamp: new Date(),
+        modelUsed: modelForEdit,
       }
+      updateMessages([...prunedMessages, assistantMessage])
+
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        partial += decoder.decode(value, { stream: true })
+
+        const events = partial.split("\n\n")
+        partial = events.pop() || ""
+
+        for (const event of events) {
+          if (!event.startsWith("data: ")) continue
+          const json = JSON.parse(event.slice(6))
+
+          if (json.content) {
+            assistantMessage.content += json.content
+            setMessages(prev => {
+              const updated = [...prev]
+              updated[updated.length - 1] = { ...assistantMessage }
+              return updated
+            })
+          }
+        }
+      }
+    } catch (err) {
+      console.error("Error reprocessing edit:", err)
+    } finally {
+      setIsLoading(false)
     }
   }
+}
 
   const handleCancelEdit = () => {
     setEditingMessageId(null)
@@ -446,16 +513,6 @@ export function ChatInterface() {
               >
                 Install Ollama <ExternalLink className="h-3 w-3" />
               </a>
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {/* Processing Status */}
-        {processingFiles && (
-          <Alert className="m-4 border-orange-200 bg-orange-50 dark:border-orange-800 dark:bg-orange-950">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            <AlertDescription>
-              <strong>Processing files...</strong> Please wait while your files are being processed.
             </AlertDescription>
           </Alert>
         )}
@@ -575,6 +632,7 @@ export function ChatInterface() {
                   onFilesSelected={setUploadedFiles}
                   selectedFiles={uploadedFiles}
                   showProcessButton={!isPreview}
+                  conversationId={currentConversationId ?? ""}
                 />
               </div>
             )}
@@ -641,8 +699,15 @@ export function ChatInterface() {
 
           {/* Document Manager */}
           <div className="w-96 border-l border-border">
-            <DocumentManager />
+            {currentConversationId ? (
+              <DocumentManager conversationId={currentConversationId} />
+            ) : (
+              <div className="p-4 text-sm text-muted-foreground">
+                Select a conversation to see documents
+              </div>
+            )}
           </div>
+
         </div>
       </div>
     </div>

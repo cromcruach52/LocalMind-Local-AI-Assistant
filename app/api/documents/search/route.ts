@@ -1,34 +1,29 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { embeddingService } from "@/lib/embeddings"
-import { vectorDB } from "@/lib/vector-db"
+import { getMongoVectorDB } from "@/lib/vector-db"
 
 export async function POST(request: NextRequest) {
   try {
-    const { query, files, limit = 5, minSimilarity = 0.1 } = await request.json()
+    const { query, files, limit = 5, minSimilarity = 0.1, conversationId } = await request.json()
 
-    if (!query || typeof query !== "string") {
-      return NextResponse.json({ error: "Query is required" }, { status: 400 })
+    if (!query || typeof query !== "string" || !conversationId) {
+      return NextResponse.json({ error: "Query and conversationId are required" }, { status: 400 })
     }
 
-    // Generate embedding for the query
+    const db = getMongoVectorDB(conversationId)
+    await db.connect()
+
     const queryEmbedding = await embeddingService.generateEmbedding(query)
 
-    // Search in vector database
     const searchResults =
       files && files.length > 0
-        ? vectorDB.searchByFiles(queryEmbedding, files, limit, minSimilarity)
-        : vectorDB.search(queryEmbedding, limit, minSimilarity)
+        ? await db.searchByFiles(queryEmbedding, files, limit, minSimilarity)
+        : await db.search(queryEmbedding, limit, minSimilarity)
 
-    // Format results
     const results = searchResults.map((result) => ({
       content: result.chunk.content,
       similarity: result.similarity,
-      metadata: {
-        filename: result.chunk.metadata.filename,
-        fileType: result.chunk.metadata.fileType,
-        chunkIndex: result.chunk.metadata.chunkIndex,
-        totalChunks: result.chunk.metadata.totalChunks,
-      },
+      metadata: result.chunk.metadata,
     }))
 
     return NextResponse.json({
@@ -36,8 +31,8 @@ export async function POST(request: NextRequest) {
       results,
       totalResults: results.length,
       searchStats: {
-        totalFiles: vectorDB.getFileCount(),
-        totalChunks: vectorDB.getChunkCount(),
+        totalFiles: await db.getFileCount(),
+        totalChunks: await db.getChunkCount(),
       },
     })
   } catch (error) {

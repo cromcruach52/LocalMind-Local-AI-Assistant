@@ -1,22 +1,29 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { vectorDB } from "@/lib/vector-db"
+import { getMongoVectorDB } from "@/lib/vector-db"
 
 export async function DELETE(request: NextRequest) {
   try {
-    const { filename } = await request.json()
+    const { searchParams } = new URL(request.url)
+    const filename = searchParams.get("filename")
+    const conversationId = searchParams.get("conversationId")
 
-    if (!filename) {
-      return NextResponse.json({ error: "Filename is required" }, { status: 400 })
+    if (!filename || !conversationId) {
+      return NextResponse.json(
+        { error: "Filename and conversationId are required" },
+        { status: 400 }
+      )
     }
 
-    // Remove file from vector database
-    vectorDB.removeFile(filename)
+    const db = getMongoVectorDB(conversationId)
+    await db.connect()
+
+    await db.removeFile(filename)
 
     return NextResponse.json({
       message: `File ${filename} deleted successfully`,
       stats: {
-        totalFiles: vectorDB.getFileCount(),
-        totalChunks: vectorDB.getChunkCount(),
+        totalFiles: await db.getFileCount(),
+        totalChunks: await db.getChunkCount(),
       },
     })
   } catch (error) {

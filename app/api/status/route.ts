@@ -1,27 +1,36 @@
 import { NextResponse } from "next/server"
 import { ollama } from "@/lib/ollama"
+import { getMongoVectorDB } from "@/lib/vector-db"
 
 export async function GET() {
   try {
     const isAvailable = await ollama.isAvailable()
+    let models: any[] = []
 
     if (isAvailable) {
-      const models = await ollama.getModels()
-
-      return NextResponse.json({
-        status: "connected",
-        message: "Ollama is running and available",
-        modelCount: models.length,
-        models: models.map((m) => m.name),
-      })
-    } else {
-      return NextResponse.json({
-        status: "disconnected",
-        message: 'Ollama is not running. Please start it with "ollama serve"',
-        modelCount: 0,
-        models: [],
-      })
+      models = await ollama.getModels()
     }
+
+    // 🔹 MongoDB check
+    let mongoStatus = "disconnected"
+    try {
+      const db = getMongoVectorDB("status-check")
+      await db.connect()
+      mongoStatus = "connected"
+    } catch (err) {
+      console.error("MongoDB connection failed:", err)
+      mongoStatus = "error"
+    }
+
+    return NextResponse.json({
+      status: isAvailable ? "connected" : "disconnected",
+      message: isAvailable
+        ? "Ollama is running and available"
+        : 'Ollama is not running. Please start it with "ollama serve"',
+      modelCount: models.length,
+      models: models.map((m) => m.name),
+      mongo: mongoStatus, // ✅ NEW FIELD
+    })
   } catch (error) {
     console.error("Status check error:", error)
 
@@ -31,6 +40,7 @@ export async function GET() {
       error: error instanceof Error ? error.message : "Unknown error",
       modelCount: 0,
       models: [],
+      mongo: "error", // ✅ fallback
     })
   }
 }

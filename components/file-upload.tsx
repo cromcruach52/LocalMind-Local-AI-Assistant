@@ -11,6 +11,7 @@ interface FileUploadProps {
   selectedFiles: File[]
   onFilesProcessed?: (results: any[]) => void
   showProcessButton?: boolean
+  conversationId: string // ✅ NEW
 }
 
 interface ProcessingStatus {
@@ -24,6 +25,7 @@ export function FileUpload({
   selectedFiles,
   onFilesProcessed,
   showProcessButton = false,
+  conversationId,
 }: FileUploadProps) {
   const [isProcessing, setIsProcessing] = useState(false)
   const [processingStatus, setProcessingStatus] = useState<ProcessingStatus[]>([])
@@ -39,65 +41,15 @@ export function FileUpload({
     onDrop,
     accept: {
       "text/*": [
-        ".txt",
-        ".md",
-        ".json",
-        ".csv",
-        ".js",
-        ".jsx",
-        ".ts",
-        ".tsx",
-        ".py",
-        ".java",
-        ".c",
-        ".cpp",
-        ".h",
-        ".hpp",
-        ".cs",
-        ".php",
-        ".rb",
-        ".go",
-        ".rs",
-        ".swift",
-        ".kt",
-        ".scala",
-        ".r",
-        ".sql",
-        ".sh",
-        ".bash",
-        ".yaml",
-        ".yml",
-        ".toml",
-        ".ini",
-        ".cfg",
-        ".conf",
-        ".html",
-        ".css",
-        ".scss",
-        ".sass",
-        ".xml",
-        ".svg",
+        ".txt", ".md", ".json", ".csv", ".js", ".jsx", ".ts", ".tsx", ".py",
+        ".java", ".c", ".cpp", ".h", ".hpp", ".cs", ".php", ".rb", ".go",
+        ".rs", ".swift", ".kt", ".scala", ".r", ".sql", ".sh", ".bash",
+        ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".html", ".css",
+        ".scss", ".sass", ".xml", ".svg",
       ],
       "application/pdf": [".pdf"],
       "application/msword": [".doc"],
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
-      "application/javascript": [".js", ".jsx"],
-      "application/typescript": [".ts", ".tsx"],
-      "text/x-python": [".py"],
-      "text/x-java-source": [".java"],
-      "text/x-c": [".c", ".h"],
-      "text/x-c++": [".cpp", ".hpp"],
-      "text/x-csharp": [".cs"],
-      "text/x-php": [".php"],
-      "text/x-ruby": [".rb"],
-      "text/x-go": [".go"],
-      "text/x-rust": [".rs"],
-      "text/x-swift": [".swift"],
-      "text/x-kotlin": [".kt"],
-      "text/x-scala": [".scala"],
-      "text/x-r": [".r"],
-      "text/x-sql": [".sql"],
-      "text/x-shellscript": [".sh", ".bash"],
     },
     maxSize: 10 * 1024 * 1024, // 10MB
   })
@@ -107,7 +59,7 @@ export function FileUpload({
   }
 
   const processFiles = async () => {
-  if (selectedFiles.length === 0) return
+    if (selectedFiles.length === 0) return
 
     setIsProcessing(true)
     setProcessingStatus(
@@ -123,12 +75,16 @@ export function FileUpload({
         formData.append("files", file)
       })
 
+      // ✅ Include conversationId
+      if (conversationId) {
+        formData.append("conversationId", conversationId)
+      }
+
       const response = await fetch("/api/documents/upload", {
         method: "POST",
         body: formData,
       })
 
-      // 🔹 safer parsing (avoids "Unexpected end of JSON input")
       let data: any = {}
       try {
         const text = await response.text()
@@ -173,7 +129,6 @@ export function FileUpload({
     }
   }
 
-
   const formatFileSize = (bytes: number) => {
     if (bytes === 0) return "0 Bytes"
     const k = 1024
@@ -199,8 +154,7 @@ export function FileUpload({
             <div>
               <p className="text-foreground mb-1">Drag & drop files here, or click to select</p>
               <p className="text-sm text-muted-foreground">
-                Supports: Code files (JS, TS, PY, JAVA, C++, etc.), Documents (TXT, MD, PDF, DOC), Data (JSON, CSV,
-                YAML) (max 10MB)
+                Supports: Code (JS, TS, PY, JAVA, etc.), Docs (TXT, MD, PDF, DOC), Data (JSON, CSV, YAML) — max 10MB
               </p>
             </div>
           )}
