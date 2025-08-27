@@ -3,16 +3,20 @@
 import { useState, useEffect } from "react"
 import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { RotateCcw } from "lucide-react"
+import { RotateCcw, X } from "lucide-react"
 
-export default function DocumentManager() {
+interface DocumentManagerProps {
+  conversationId: string
+}
+
+export default function DocumentManager({ conversationId }: DocumentManagerProps) {
   const [files, setFiles] = useState<any[]>([])
   const [selectedFile, setSelectedFile] = useState<any | null>(null)
 
-  // Fetch documents from your API
   const fetchFiles = async () => {
+    if (!conversationId) return
     try {
-      const res = await fetch("/api/documents/list")
+      const res = await fetch(`/api/documents/list?conversationId=${conversationId}`)
       const data = await res.json()
       if (data.files) setFiles(data.files)
     } catch (err) {
@@ -22,11 +26,50 @@ export default function DocumentManager() {
 
   useEffect(() => {
     fetchFiles()
-  }, [])
+  }, [conversationId])
+
+  const handleDeleteFile = async (filename: string) => {
+    if (!conversationId) return
+    try {
+      const res = await fetch(
+        `/api/documents/delete?conversationId=${conversationId}&filename=${encodeURIComponent(filename)}`,
+        { method: "DELETE" }
+      )
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || "Failed to delete file")
+      console.log(data.message)
+      fetchFiles() // refresh list
+      if (selectedFile?.filename === filename) setSelectedFile(null)
+    } catch (err) {
+      console.error("Failed to delete file:", err)
+    }
+  }
+
+  const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    if (!conversationId) return
+    const inputFiles = event.target.files
+    if (!inputFiles || inputFiles.length === 0) return
+
+    const formData = new FormData()
+    Array.from(inputFiles).forEach(file => formData.append("files", file))
+    formData.append("conversationId", conversationId)
+
+    try {
+      const res = await fetch("/api/documents/upload", {
+        method: "POST",
+        body: formData,
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || "Upload failed")
+      console.log("Files uploaded:", data.results)
+      fetchFiles()
+    } catch (err) {
+      console.error("Upload error:", err)
+    }
+  }
 
   return (
     <Card className="p-4 w-full h-full space-y-4 rounded-none">
-      {/* Header with refresh */}
       <div className="flex items-center justify-between border-b pb-2">
         <h2 className="text-lg font-semibold"> Document Manager</h2>
         <Button
@@ -42,7 +85,13 @@ export default function DocumentManager() {
 
       {/* Upload section */}
       <div className="p-4 border text-center hover:bg-muted/30 cursor-pointer rounded-none">
-        <input type="file" id="file-upload" className="hidden" />
+        <input
+          type="file"
+          id="file-upload"
+          className="hidden"
+          multiple
+          onChange={handleFileUpload}
+        />
         <label htmlFor="file-upload" className="cursor-pointer text-sm font-medium text-primary">
           Click to upload or drag files here
         </label>
@@ -68,6 +117,16 @@ export default function DocumentManager() {
                   <span className="text-xs text-muted-foreground">
                     {file.chunks} chunks
                   </span>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      handleDeleteFile(file.filename)
+                    }}
+                  >
+                    <X className="h-4 w-4" />
+                  </Button>
                 </div>
               </li>
             ))}
@@ -90,7 +149,7 @@ export default function DocumentManager() {
               variant="destructive"
               size="sm"
               className="mt-3"
-              onClick={() => console.log("TODO: implement delete")}
+              onClick={() => handleDeleteFile(selectedFile.filename)}
             >
               Delete
             </Button>
