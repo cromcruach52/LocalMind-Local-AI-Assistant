@@ -1,47 +1,57 @@
 # 🤖 LocalMind - Local AI Assistant
-
-A ChatGPT-like interface running completely local using Ollama and React/Next.js.
+A ChatGPT-like web interface running completely local using Ollama and React/Next.js.
 
 ## 🎯 Features
-
 - Full-stack React app with file upload and "chat with files" functionality
-- **Completely Local**: No API costs, tested on GTX 1080 PC
-- **Multiple Models**: Switch between Mistral, Code Llama, DeepSeek, etc.
+- **Completely Local**: No API costs, runs on local hardware
+- **Multiple Models**: Switch between any Ollama-compatible language models (hardware dependent)
 - **File Upload**: Chat with PDFs, documents, and code files
 - **Vector Search**: Semantic search through uploaded documents
+- **Web Search**: Real-time web search integration via SerpaAPI
+- **Persistent Storage**: MongoDB for data storage
 - **Modern UI**: Dark theme, responsive design, real-time chat
 
 ## 🚀 Quick Start
 
 ### 1. Install Ollama
-
 ```bash
 # Visit https://ollama.ai and install for your OS
 ollama --version  # Verify installation
 ```
 
-### 2. Install Required Models
-
+### 2. Install AI Models
 ```bash
 # Start Ollama service
 ollama serve
+
+# Pull any language model (hardware dependent)
+ollama pull model-name
+# Example: ollama pull llama2, ollama pull mistral, etc.
 ```
 
-Current tested models:
-
+### 3. Setup MongoDB
 ```bash
-# General-purpose reasoning
-ollama pull mistral:7b
+# Install MongoDB Community Edition
+# Visit https://www.mongodb.com/try/download/community
 
-# LLaMA2 base model
-ollama pull llama2:7b
-
-# Embeddings for search
-ollama pull nomic-embed-text
+# Start MongoDB service
+mongod
 ```
 
-### 3. Setup React Project
+### 4. Setup Environment Variables
+Create a `.env.local` file:
+```env
+# MongoDB Configuration
+MONGODB_URI=mongodb://localhost:27017/localmind
 
+# SerpaAPI Configuration
+SERPA_API_KEY=your_serpa_api_key_here
+
+# Ollama Configuration (optional)
+OLLAMA_API_URL=http://localhost:11434
+```
+
+### 5. Setup React Project
 ```bash
 # Install Node.js dependencies
 npm install
@@ -53,30 +63,19 @@ npm run setup
 npm run dev
 ```
 
-### 4. Access the App
-
+### 6. Access the App
 Open http://localhost:3000 in your browser
 
 ## 🏗️ Tech Stack
-
 - **Frontend**: Next.js 14, React, TypeScript, Tailwind CSS
 - **Backend**: Next.js API routes, Node.js
+- **Database**: MongoDB
 - **AI**: Ollama (local models)
-- **Vector DB**: In-memory with persistence
+- **Web Search**: SerpaAPI
 - **File Processing**: pdf-parse, mammoth, marked
 - **UI Components**: shadcn/ui, Radix UI
 
-## 🗃️ Data Storage
-
-```
-./data/
-├── documents/     # Original uploaded files
-├── embeddings/    # Vector embeddings
-└── chunks/        # Text chunks for search
-```
-
 ## 🛠️ Development Scripts
-
 ```bash
 npm run dev          # Start development server
 npm run build        # Build for production
@@ -85,5 +84,4 @@ npm run check-ollama # Check Ollama connection
 ```
 
 ## 📝 Project Name
-
 LocalMind - Local AI Assistant
